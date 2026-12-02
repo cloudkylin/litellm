@@ -2471,9 +2471,14 @@ def test_proxy_decisions_report_the_billed_gateway_charge_in_the_header_and_body
     assert response.json()["usage"]["cost"] == pytest.approx(float(gateway_cost))
 
 
+@pytest.mark.parametrize("endpoint", ("/v1/decisions", "/v1/systemone"))
 @pytest.mark.parametrize("reported_cost", (None, 0.00412))
 def test_proxy_routes_opencode_go_decisions_and_prices_usage(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter, reported_cost: float | None
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+    endpoint: str,
+    reported_cost: float | None,
 ) -> None:
     monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
     monkeypatch.setattr(
@@ -2490,25 +2495,41 @@ def test_proxy_routes_opencode_go_decisions_and_prices_usage(
     )
     usage: Final = {
         "input_tokens": _INPUT_TOKENS,
+        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
         "output_tokens": 0,
+        "output_tokens_details": {"reasoning_tokens": 0},
+        "total_tokens": _INPUT_TOKENS,
         "cost": 0,
-        **({"opencode": {"list_cost": reported_cost}} if reported_cost is not None else {}),
+        **({"opencode": {"billing_source": "go", "list_cost": reported_cost}} if reported_cost is not None else {}),
     }
-    upstream: Final = respx_mock.post("https://opencode.ai/inference/go/systemone/v1/systemone").respond(
-        json={**_RESPONSE, "model": "jev-1.14", "usage": usage}
-    )
-
-    response: Final = client.post(
-        "/v1/decisions",
+    upstream: Final = respx_mock.post("https://opencode.ai/inference/go/openai/v1/decisions").respond(
         json={
+            "model": "jev-1.14",
+            "answers": [{"type": "predicate", "name": "is_defect", "probability": 0.9}],
+            "usage": usage,
+        }
+    )
+    body: Final = (
+        {
             "model": "go-decider",
             "input": "Is this a defect?",
             "questions": [{"type": "predicate", "name": "is_defect", "instructions": "Is this a defect?"}],
-        },
+        }
+        if endpoint == "/v1/decisions"
+        else {
+            "model": "go-decider",
+            "state": "Is this a defect?",
+            "questions": {"is_defect": {"type": "noul", "instructions": "Is this a defect?"}},
+        }
     )
 
+    response: Final = client.post(endpoint, json=body)
+
     assert response.status_code == 200, response.text
-    assert response.json()["answers"] == [{"type": "predicate", "name": "is_defect", "probability": 0.9}]
+    if endpoint == "/v1/decisions":
+        assert response.json()["answers"] == [{"type": "predicate", "name": "is_defect", "probability": 0.9}]
+    else:
+        assert response.json()["answers"] == {"is_defect": {"type": "noul", "noul": 0.9}}
     assert upstream.call_count == 1
     assert upstream.calls[0].request.headers["authorization"] == "Bearer go-key"
     assert json.loads(upstream.calls[0].request.content)["model"] == "jev-1.14"
@@ -2517,3 +2538,52 @@ def test_proxy_routes_opencode_go_decisions_and_prices_usage(
     assert expected_cost > 0
     assert float(response.headers["x-litellm-response-cost"]) == pytest.approx(expected_cost)
     assert response.json()["usage"]["input_tokens"] == _INPUT_TOKENS
+
+
+def test_proxy_forwards_opencode_go_gpt_6_luna_decision_prompt_cache_and_usage_details(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+) -> None:
+    monkeypatch.setattr(litellm, "drop_params", False)
+    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
+    _route_decider_to(monkeypatch, {"model": "opencode_go/gpt-6-luna-decision", "api_key": "go-key"})
+    upstream: Final = respx_mock.post("https://opencode.ai/inference/go/openai/v1/decisions").respond(
+        json={
+            "model": "gpt-6-luna-decision",
+            "answers": [{"type": "predicate", "name": "is_defect", "probability": 0.9}],
+            "usage": {
+                "input_tokens": 3411,
+                "input_tokens_details": {
+                    "cached_tokens": 3243,
+                    "cache_write_tokens": 0,
+                    "cache_write_tokens_details": {"ttl_30m_tokens": 0, "ttl_12h_tokens": 0},
+                },
+                "output_tokens": 0,
+                "output_tokens_details": {"reasoning_tokens": 0},
+                "total_tokens": 3411,
+                "cost": 0,
+                "opencode": {"billing_source": "go", "list_cost": 0.00004923},
+            },
+        }
+    )
+
+    response: Final = client.post(
+        "/v1/decisions",
+        json={
+            "model": "decider",
+            "input": [_CACHED_POLICY_MESSAGE, _IMAGE_TEXT_MESSAGE],
+            "questions": [_PREDICATE],
+            "prompt_cache_key": "defect-review",
+            "prompt_cache_options": {"mode": "explicit", "ttl": "12h"},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert json.loads(upstream.calls[0].request.content) == {
+        "model": "gpt-6-luna-decision",
+        "input": [_CACHED_POLICY_MESSAGE, _IMAGE_TEXT_MESSAGE],
+        "questions": [_PREDICATE],
+        "prompt_cache_key": "defect-review",
+        "prompt_cache_options": {"mode": "explicit", "ttl": "12h"},
+    }
+    assert response.json()["usage"]["input_tokens_details"]["cached_tokens"] == 3243
+    assert float(response.headers["x-litellm-response-cost"]) == pytest.approx(0.00004923)

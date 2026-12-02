@@ -11002,10 +11002,11 @@ class ProviderConfigManager:
             }[provider]()
         if provider == LlmProviders.TYPESAFE:
             return litellm.TypeSafeDecisionsConfig()
-        if provider == LlmProviders.OPENCODE_GO:
-            return litellm.OpenCodeGoDecisionsConfig()
-        if provider == LlmProviders.NACE:
-            return litellm.NaceDecisionsConfig(model=model)
+        if provider in (LlmProviders.NACE, LlmProviders.OPENCODE_GO):
+            return {
+                LlmProviders.NACE: litellm.NaceDecisionsConfig,
+                LlmProviders.OPENCODE_GO: litellm.OpenCodeGoDecisionsConfig,
+            }[provider](model=model)
         if provider == LlmProviders.OPENROUTER:
             return litellm.OpenRouterDecisionsConfig()
         if provider == LlmProviders.FIREWORKS_AI:
