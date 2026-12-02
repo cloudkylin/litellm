@@ -2469,3 +2469,51 @@ def test_proxy_decisions_report_the_billed_gateway_charge_in_the_header_and_body
     assert response.status_code == 200, response.text
     assert float(response.headers["x-litellm-response-cost"]) == pytest.approx(response.json()["usage"]["cost"])
     assert response.json()["usage"]["cost"] == pytest.approx(float(gateway_cost))
+
+
+@pytest.mark.parametrize("reported_cost", (None, 0.00412))
+def test_proxy_routes_opencode_go_decisions_and_prices_usage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter, reported_cost: float | None
+) -> None:
+    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
+    monkeypatch.setattr(
+        litellm.proxy.proxy_server,
+        "llm_router",
+        litellm.Router(
+            model_list=[
+                {
+                    "model_name": "go-decider",
+                    "litellm_params": {"model": "opencode_go/jev-1.14", "api_key": "go-key"},
+                }
+            ]
+        ),
+    )
+    usage: Final = {
+        "input_tokens": _INPUT_TOKENS,
+        "output_tokens": 0,
+        "cost": 0,
+        **({"opencode": {"list_cost": reported_cost}} if reported_cost is not None else {}),
+    }
+    upstream: Final = respx_mock.post("https://opencode.ai/inference/go/systemone/v1/systemone").respond(
+        json={**_RESPONSE, "model": "jev-1.14", "usage": usage}
+    )
+
+    response: Final = client.post(
+        "/v1/decisions",
+        json={
+            "model": "go-decider",
+            "input": "Is this a defect?",
+            "questions": [{"type": "predicate", "name": "is_defect", "instructions": "Is this a defect?"}],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["answers"] == [{"type": "predicate", "name": "is_defect", "probability": 0.9}]
+    assert upstream.call_count == 1
+    assert upstream.calls[0].request.headers["authorization"] == "Bearer go-key"
+    assert json.loads(upstream.calls[0].request.content)["model"] == "jev-1.14"
+    price: Final = float(litellm.model_cost["opencode_go/jev-1.14"]["input_cost_per_token"])
+    expected_cost: Final = reported_cost if reported_cost is not None else _INPUT_TOKENS * price
+    assert expected_cost > 0
+    assert float(response.headers["x-litellm-response-cost"]) == pytest.approx(expected_cost)
+    assert response.json()["usage"]["input_tokens"] == _INPUT_TOKENS

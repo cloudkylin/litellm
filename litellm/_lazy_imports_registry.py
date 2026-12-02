@@ -188,6 +188,10 @@ LAZY_ATTRIBUTES: Final[Mapping[str, Mapping[str, tuple[str, str]]]] = MappingPro
                     "EmpirioLabsDecisionsConfig",
                 ),
                 "EuJevDecisionsConfig": (".llms.eu_jev.decisions.transformation", "EuJevDecisionsConfig"),
+                "OpenCodeGoDecisionsConfig": (
+                    ".llms.opencode.decisions.transformation",
+                    "OpenCodeGoDecisionsConfig",
+                ),
                 "OpenAIDecisionsConfig": (".llms.openai.decisions.transformation", "OpenAIDecisionsConfig"),
                 "AzureDecisionsConfig": (".llms.azure.decisions.transformation", "AzureDecisionsConfig"),
                 "AzureAIDecisionsConfig": (".llms.azure_ai.decisions.transformation", "AzureAIDecisionsConfig"),

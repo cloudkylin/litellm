@@ -807,9 +807,13 @@ def prepare_call(
             llm_provider=provider,
         ) from error
 
+    # OpenCode Go resolves its inference base in the Decisions adapter, which targets System One.
+    provider_api_base: Final = (
+        call_api_base if provider == LlmProviders.OPENCODE_GO.value else dynamic_api_base or call_api_base
+    )
     try:
         resolved_api_base, static_api_key = provider_config.resolve_connection(
-            dynamic_api_base or call_api_base, dynamic_api_key or api_key
+            provider_api_base, dynamic_api_key or api_key
         )
     except (ValueError, httpx.InvalidURL) as error:
         raise litellm.BadRequestError(message=str(error), model=model, llm_provider=provider) from error

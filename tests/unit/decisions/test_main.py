@@ -6770,3 +6770,104 @@ async def test_other_decisions_providers_do_not_get_the_nace_client_header(
     )
 
     assert "x-nace-client" not in route.calls[0].request.headers
+
+
+_OPENCODE_GO_SYSTEMONE_URL: Final = "https://opencode.ai/inference/go/systemone/v1/systemone"
+
+
+@pytest.mark.parametrize(
+    ("model", "api_base", "environment_base", "url"),
+    (
+        ("jev-1.14", None, None, _OPENCODE_GO_SYSTEMONE_URL),
+        ("unlisted-decider", None, None, _OPENCODE_GO_SYSTEMONE_URL),
+        ("jev-1.14", None, "https://gateway.example/go", "https://gateway.example/go/v1/systemone"),
+        (
+            "jev-1.14",
+            "https://gateway.example/go/v1/",
+            "https://ignored.example",
+            "https://gateway.example/go/v1/systemone",
+        ),
+    ),
+)
+def test_opencode_go_systemone_uses_the_go_key_and_systemone_url(
+    model: str,
+    api_base: str | None,
+    environment_base: str | None,
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+) -> None:
+    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
+    if environment_base is not None:
+        monkeypatch.setenv("OPENCODE_GO_API_BASE", environment_base)
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "go-key")
+    monkeypatch.setenv("OPENCODE_API_KEY", "fallback-key")
+    route: Final = respx_mock.post(url).respond(
+        json={"model": model, "answers": {"urgent": {"type": "noul", "noul": 0.97, "confidence": 0.94}}}
+    )
+
+    response: Final = litellm.systemone(
+        model=f"opencode_go/{model}",
+        state="My payments have failed.",
+        questions={"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
+        api_base=api_base,
+    )
+
+    assert route.call_count == 1
+    request: Final = route.calls[0].request
+    assert request.headers["authorization"] == "Bearer go-key"
+    assert json.loads(request.content) == {
+        "model": model,
+        "state": "My payments have failed.",
+        "questions": {"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
+    }
+    assert response.answers["urgent"] == NoulAnswer(type="noul", noul=0.97, confidence=0.94)
+    assert response._hidden_params["custom_llm_provider"] == "opencode_go"
+
+
+@pytest.mark.asyncio
+async def test_opencode_go_decisions_translates_systemone_answers(
+    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+) -> None:
+    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
+    monkeypatch.setenv("OPENCODE_API_KEY", "go-key")
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    route: Final = respx_mock.post(_OPENCODE_GO_SYSTEMONE_URL).respond(
+        json={
+            "model": "jev-1.14",
+            "answers": {"urgent": {"type": "noul", "noul": 0.97, "confidence": 0.94}},
+            "usage": {"input_tokens": 24, "output_tokens": 0},
+        }
+    )
+
+    response: Final = await litellm.adecisions(
+        model="opencode_go/jev-1.14",
+        input="My payments have failed.",
+        questions=[{"type": "predicate", "name": "urgent", "instructions": "Is it urgent?"}],
+    )
+
+    assert route.call_count == 1
+    request: Final = route.calls[0].request
+    assert request.headers["authorization"] == "Bearer go-key"
+    assert json.loads(request.content)["questions"]["urgent"]["type"] == "noul"
+    assert [answer.model_dump(mode="json") for answer in response.answers] == [
+        {"type": "predicate", "name": "urgent", "probability": 0.97}
+    ]
+    assert response.usage.input_tokens == 24
+
+
+def test_opencode_go_decisions_requires_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+) -> None:
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated-key")
+
+    with pytest.raises(litellm.AuthenticationError, match="Missing API key.*opencode_go"):
+        litellm.systemone(
+            model="opencode_go/jev-1.14",
+            state="My payments have failed.",
+            questions={"urgent": {"type": "noul", "instructions": "Is it urgent?"}},
+        )
+
+    assert len(respx_mock.calls) == 0
