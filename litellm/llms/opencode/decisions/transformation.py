@@ -14,7 +14,7 @@ class OpenCodeGoDecisionsConfig(OpenAIDecisionsConfig):
     def __init__(self, model: str = "") -> None:
         info: Final = go_model_info(model)
         self._systemone = OpenCodeGoSystemOneConfig(
-            uses_assets=info.get("systemone_media_input") == "assets",
+            uses_assets=info.get("supports_systemone_assets") is True,
             supports_safety_identifier=info.get("supports_systemone_safety_identifier") is not False,
         )
         self.inlines_remote_images = self._systemone.inlines_remote_images
