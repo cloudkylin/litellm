@@ -1437,7 +1437,16 @@ def get_usage_object(
     )
 
     if isinstance(completion_response, (DecisionsResponse, OpenAIDecisionResponse)):
-        return None if completion_response.usage is None else _decisions_usage(completion_response.usage)
+        if completion_response.usage is None:
+            return None
+        if (
+            isinstance(completion_response.usage, DecisionsUsage)
+            and completion_response.hidden_params.get("custom_llm_provider") == "opencode_go"
+        ):
+            from litellm.llms.opencode.decisions.systemone import systemone_usage_for_pricing
+
+            return _decisions_usage(systemone_usage_for_pricing(completion_response.usage))
+        return _decisions_usage(completion_response.usage)
     if isinstance(completion_response, ExtractionResponse):
         return _extraction_usage(completion_response.usage)
     if isinstance(completion_response, HttpxBinaryResponseContent):
@@ -2430,7 +2439,7 @@ def completion_cost(
                             _usage_from_model(_usage_for_dump),
                         )
                     if isinstance(usage_obj, (DecisionsUsage, OpenAIDecisionUsage)):
-                        _usage = _decisions_usage(usage_obj).model_dump()
+                        _usage = (provider_usage_object or _decisions_usage(usage_obj)).model_dump()
                     elif isinstance(usage_obj, ExtractionUsage):
                         _usage = _extraction_usage(usage_obj).model_dump()
                     elif usage_obj is None:

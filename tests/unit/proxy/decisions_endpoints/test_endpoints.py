@@ -2471,6 +2471,38 @@ def test_proxy_decisions_report_the_billed_gateway_charge_in_the_header_and_body
     assert response.json()["usage"]["cost"] == pytest.approx(float(gateway_cost))
 
 
+@pytest.mark.parametrize("body_session", (None, "explicit-session"))
+def test_opencode_go_systemone_forwards_the_client_image_flag_and_session(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter, body_session: str | None
+) -> None:
+    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
+    _route_decider_to(monkeypatch, {"model": "opencode_go/jev-1.14", "api_key": "go-key"})
+    upstream: Final = respx_mock.post("https://opencode.ai/inference/go/systemone/v1/systemone").respond(
+        json={"answers": {"review": {"type": "noul", "noul": 0.9}}, "model": "jev-1.14"}
+    )
+
+    response: Final = client.post(
+        "/v1/systemone",
+        headers={
+            "TypeSafe-Danger-Zone-Images": "false",
+            "TypeSafe-Danger-Zone-Long-Context": "true",
+            "X-OpenCode-Session": "header-session",
+        },
+        json={
+            "model": "decider",
+            "state": "Please review this charge.",
+            "questions": {"review": {"type": "noul", "instructions": "Does this need review?"}},
+            **({"extra_headers": {"X-OpenCode-Session": body_session}} if body_session is not None else {}),
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    sent: Final = upstream.calls.last.request.headers
+    assert sent.get_list("typesafe-danger-zone-images") == ["false"]
+    assert "typesafe-danger-zone-long-context" not in sent
+    assert sent.get_list("x-opencode-session") == [body_session or "header-session"]
+
+
 @pytest.mark.parametrize("endpoint", ("/v1/decisions", "/v1/systemone"))
 @pytest.mark.parametrize("reported_cost", (None, 0.00412))
 def test_proxy_routes_opencode_go_decisions_and_prices_usage(
@@ -2502,10 +2534,14 @@ def test_proxy_routes_opencode_go_decisions_and_prices_usage(
         "cost": 0,
         **({"opencode": {"billing_source": "go", "list_cost": reported_cost}} if reported_cost is not None else {}),
     }
-    upstream: Final = respx_mock.post("https://opencode.ai/inference/go/openai/v1/decisions").respond(
+    systemone: Final = endpoint == "/v1/systemone"
+    family: Final = "systemone" if systemone else "openai"
+    upstream: Final = respx_mock.post(f"https://opencode.ai/inference/go/{family}{endpoint}").respond(
         json={
             "model": "jev-1.14",
-            "answers": [{"type": "predicate", "name": "is_defect", "probability": 0.9}],
+            "answers": {"is_defect": {"type": "noul", "noul": 0.9}}
+            if systemone
+            else [{"type": "predicate", "name": "is_defect", "probability": 0.9}],
             "usage": usage,
         }
     )
@@ -2537,7 +2573,26 @@ def test_proxy_routes_opencode_go_decisions_and_prices_usage(
     expected_cost: Final = reported_cost if reported_cost is not None else _INPUT_TOKENS * price
     assert expected_cost > 0
     assert float(response.headers["x-litellm-response-cost"]) == pytest.approx(expected_cost)
-    assert response.json()["usage"]["input_tokens"] == _INPUT_TOKENS
+    returned_usage: Final = response.json()["usage"]
+    assert returned_usage["input_tokens"] == _INPUT_TOKENS
+    assert returned_usage["cost"] == usage["cost"]
+    assert returned_usage.get("opencode") == usage.get("opencode")
+
+
+def test_proxy_rejects_an_invalid_jev_image_without_echoing_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+) -> None:
+    monkeypatch.setattr(litellm, "drop_params", False)
+    _route_decider_to(monkeypatch, {"model": "opencode_go/jev-1.14", "api_key": "go-key"})
+    invalid: Final = "private image bytes!"
+    response: Final = client.post(
+        "/v1/systemone",
+        json={**_REQUEST, "images": [{"content_type": "image/png", "base64": invalid}]},
+    )
+
+    assert response.status_code == 400, response.text
+    assert invalid not in response.text
+    assert not respx_mock.calls
 
 
 def test_proxy_forwards_opencode_go_gpt_6_luna_decision_prompt_cache_and_usage_details(

@@ -25,7 +25,7 @@ from respx.models import Call
 import litellm
 from litellm._version import version as litellm_version
 from litellm.constants import AWS_SIGNING_MAX_THREADS
-from litellm.cost_calculator import get_response_cost_from_hidden_params
+from litellm.cost_calculator import get_response_cost_from_hidden_params, response_cost_calculator
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.litellm_core_utils.get_model_cost_map import ModelCostMapReloaded, install_model_cost_map
 from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
@@ -752,7 +752,10 @@ async def test_litellm_proxy_systemone_goes_to_the_proxy_systemone_endpoint_unch
     [
         (
             "decisions",
-            {"input": "review", "questions": [{"type": "predicate", "name": "is_defect", "instructions": "Is this a defect?"}]},
+            {
+                "input": "review",
+                "questions": [{"type": "predicate", "name": "is_defect", "instructions": "Is this a defect?"}],
+            },
             _OPENAI_PREDICATE_RESPONSE,
         ),
         ("systemone", {"state": "review", "questions": _QUESTIONS}, _RESPONSE),
@@ -797,7 +800,10 @@ async def test_litellm_proxy_calls_pass_on_answers_the_proxy_returns_without_con
                     "type": "choice",
                     "name": "sentiment",
                     "choice": "positive",
-                    "probabilities": [{"value": "positive", "probability": 0.8}, {"value": "negative", "probability": 0.2}],
+                    "probabilities": [
+                        {"value": "positive", "probability": 0.8},
+                        {"value": "negative", "probability": 0.2},
+                    ],
                 }
             ],
         }
@@ -806,7 +812,11 @@ async def test_litellm_proxy_calls_pass_on_answers_the_proxy_returns_without_con
         json={
             **_RESPONSE,
             "answers": {
-                "sentiment": {"type": "choice", "choice": "positive", "probabilities": {"positive": 0.8, "negative": 0.2}}
+                "sentiment": {
+                    "type": "choice",
+                    "choice": "positive",
+                    "probabilities": {"positive": 0.8, "negative": 0.2},
+                }
             },
         }
     )
@@ -6799,6 +6809,59 @@ def _opencode_go_response(
     }
 
 
+@pytest.mark.parametrize(("api", "request_kwargs"), _PREDICATE_REQUESTS, ids=_PREDICATE_REQUEST_IDS)
+@pytest.mark.parametrize(
+    ("base_path", "query", "use_environment", "options", "session"),
+    (
+        ("/proxy", "?tenant=a%2Fb&tag=1&tag=2", True, {"litellm_session_id": "caller-session"}, "caller-session"),
+        ("/proxy/v1/", "?tenant=qa", False, {"session_id": "direct-session"}, "direct-session"),
+        ("/proxy/v1/{api}/", "?tenant=qa", False, {"metadata": {"session_id": "metadata-session"}}, "metadata-session"),
+        ("/proxy/v1/{sibling}", "?tenant=qa", True, {}, None),
+        ("/proxy/v1", "", False, {"litellm_session_id": "caller-session"}, "caller-session"),
+        (
+            "/proxy/v1",
+            "",
+            False,
+            {"session_id": "derived", "extra_headers": {"X-OpenCode-Session": "explicit"}},
+            "explicit",
+        ),
+        ("/proxy/v1", "", False, {}, None),
+    ),
+)
+def test_opencode_go_preserves_gateway_queries_and_caller_sessions(
+    api: str,
+    request_kwargs: Mapping[str, object],
+    base_path: str,
+    query: str,
+    use_environment: bool,
+    options: Mapping[str, object],
+    session: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    respx_mock: respx.MockRouter,
+) -> None:
+    sibling: Final = "systemone" if api == "decisions" else "decisions"
+    base: Final = f"https://gateway.example{base_path.format(api=api, sibling=sibling)}{query}"
+    monkeypatch.setenv("OPENCODE_GO_API_BASE", base if use_environment else "https://ignored.example")
+    payload: Final = (
+        {"model": "jev-1.14", "answers": {"is_defect": {"type": "noul", "noul": 0.9}}, "usage": _RESPONSE["usage"]}
+        if api == "systemone"
+        else _OPENAI_PREDICATE_RESPONSE
+    )
+    route: Final = respx_mock.post().respond(json=payload)
+
+    getattr(litellm, api)(
+        model="opencode_go/jev-1.14",
+        api_key="go-key",
+        api_base=None if use_environment else base,
+        **request_kwargs,
+        **options,
+    )
+
+    sent: Final = route.calls.last.request
+    assert str(sent.url) == f"https://gateway.example/proxy/v1/{api}{query}"
+    assert sent.headers.get_list("x-opencode-session") == ([] if session is None else [session])
+
+
 @pytest.mark.parametrize(
     ("model", "api_base", "environment_base", "url"),
     (
@@ -6860,77 +6923,118 @@ def test_opencode_go_decisions_uses_go_key_and_normalized_decisions_url(
     assert response._hidden_params["custom_llm_provider"] == "opencode_go"
 
 
-@pytest.mark.asyncio
-async def test_opencode_go_systemone_translates_to_and_from_openai_decisions(
-    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
-) -> None:
-    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
-    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
-    monkeypatch.setenv("OPENCODE_API_KEY", "go-key")
-    route: Final = respx_mock.post(_OPENCODE_GO_DECISIONS_URL).respond(
-        json=_opencode_go_response(
-            "jev-1.14",
-            answers=(
-                {"type": "predicate", "name": "urgent", "probability": 0.91},
-                {
-                    "type": "choice",
-                    "name": "team",
-                    "choice": "billing",
-                    "confidence": 1.0,
-                    "probabilities": [
-                        {"value": "billing", "probability": 1.0},
-                        {"value": "shipping", "probability": 0.0},
-                    ],
-                },
-                {
-                    "type": "score",
-                    "name": "severity",
-                    "score": 1.09,
-                    "confidence": 0.84,
-                    "probabilities": [
-                        {"value": 0, "label": "Calm", "probability": 0.01},
-                        {"value": 1, "label": "Annoyed", "probability": 0.89},
-                        {"value": 2, "label": "Angry", "probability": 0.1},
-                    ],
-                },
-            ),
-            input_tokens=24,
-        )
+_GO_SYSTEMONE_URL: Final = "https://opencode.ai/inference/go/systemone/v1/systemone"
+
+
+@pytest.mark.parametrize("model", ("gemini-decision-1", "gpt-6-luna-decision"))
+def test_opencode_go_systemone_keeps_native_media_in_state(model: str, respx_mock: respx.MockRouter) -> None:
+    image: Final = {"type": "image_url", "image_url": {"url": _PNG_DATA_URL}}
+    state: Final = [_SCREEN_TEXT, image]
+    route: Final = respx_mock.post(_GO_SYSTEMONE_URL).respond(
+        json={"answers": {"is_defect": {"type": "noul", "noul": 0.95}}}
     )
 
-    response: Final = await litellm.asystemone(
+    response: Final = litellm.systemone(
+        model=f"opencode_go/{model}",
+        api_key="go-key",
+        state=state,
+        questions=_SYSTEMONE_PREDICATE,
+        safety_identifier="qa-user",
+    )
+
+    assert json.loads(route.calls.last.request.content) == {
+        "model": model,
+        "state": state,
+        "safety_identifier": "qa-user",
+        "questions": dict(_SYSTEMONE_PREDICATE),
+    }
+    assert response.answers["is_defect"] == NoulAnswer(type="noul", noul=0.95)
+
+
+def test_opencode_go_systemone_sends_jev_assets_and_answers_box_questions(respx_mock: respx.MockRouter) -> None:
+    box: Final = {"top": 0.1, "bottom": 0.9, "left": 0.2, "right": 0.8}
+    state: Final = ["Inspect the selected region.", "<photo>"]
+    assets: Final = {"<photo>": {"type": "image", "format": "png", "data_base64": "AA=="}}
+    questions: Final = {"region": {"type": "box", "instructions": "Locate the defect in <photo>."}}
+    route: Final = respx_mock.post(_GO_SYSTEMONE_URL).respond(
+        json={"answers": {"region": {"type": "box", "box": box, "confidence": 0.95}}}
+    )
+
+    response: Final = litellm.systemone(
         model="opencode_go/jev-1.14",
-        state="My payments have failed.",
-        questions={
-            "urgent": {"type": "noul", "instructions": "Is it urgent?"},
-            "team": {
-                "type": "choice",
-                "instructions": "Which team?",
-                "criteria": {"billing": "Charges", "shipping": "Delivery"},
-            },
-            "severity": {
-                "type": "score",
-                "instructions": "How angry?",
-                "criteria": ["Calm", "Annoyed", "Angry"],
-            },
-        },
+        api_key="go-key",
+        state=state,
+        questions=questions,
+        assets=assets,
+        extra_headers={"TypeSafe-Danger-Zone-Images": "true"},
     )
 
-    assert route.call_count == 1
-    request: Final = route.calls[0].request
-    assert request.headers["authorization"] == "Bearer go-key"
-    assert [question["type"] for question in json.loads(request.content)["questions"]] == [
-        "predicate",
-        "choice",
-        "score",
-    ]
-    assert response.answers["urgent"] == NoulAnswer(type="noul", noul=0.91)
-    assert response.answers["team"].choice == "billing"
-    assert response.answers["team"].confidence == 1.0
-    assert response.answers["severity"].score == 1.09
-    assert response.answers["severity"].legend == {"0": "Calm", "1": "Annoyed", "2": "Angry"}
-    assert response.usage is not None
-    assert response.usage.input_tokens == 24
+    assert json.loads(route.calls.last.request.content) == {
+        "model": "jev-1.14",
+        "state": state,
+        "assets": assets,
+        "questions": questions,
+    }
+    assert route.calls.last.request.headers["typesafe-danger-zone-images"] == "true"
+    assert response.answers["region"].model_dump(exclude_none=True) == {"type": "box", "box": box, "confidence": 0.95}
+
+
+@pytest.mark.parametrize("model", ("jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"))
+def test_opencode_go_systemone_images_reach_the_model(model: str, respx_mock: respx.MockRouter) -> None:
+    route: Final = respx_mock.post(_GO_SYSTEMONE_URL).respond(
+        json={"answers": {"is_defect": {"type": "noul", "noul": 0.95}}}
+    )
+
+    litellm.systemone(
+        model=f"opencode_go/{model}",
+        api_key="go-key",
+        state=[_SCREEN_TEXT],
+        questions=_SYSTEMONE_PREDICATE,
+        images=[{"content_type": "image/png", "base64": "AA=="}],
+    )
+
+    body: Final = json.loads(route.calls.last.request.content)
+    if model == "jev-1.14":
+        ref: Final = body["state"][1]
+        assert body["assets"] == {ref: {"type": "image", "format": "png", "data_base64": "AA=="}}
+        assert body["state"][0] == _SCREEN_TEXT
+    else:
+        assert body["state"] == [_SCREEN_TEXT, {"type": "image_url", "image_url": {"url": _PNG_DATA_URL}}]
+
+
+def test_opencode_go_jev_rejects_malformed_image_bytes_before_http(respx_mock: respx.MockRouter) -> None:
+    invalid: Final = "private image bytes!"
+    with pytest.raises(litellm.BadRequestError) as error:
+        litellm.systemone(
+            model="opencode_go/jev-1.14",
+            api_key="go-key",
+            state=_SCREEN_TEXT,
+            questions=_SYSTEMONE_PREDICATE,
+            images=[{"content_type": "image/png", "base64": invalid}],
+        )
+
+    assert error.value.status_code == 400
+    assert invalid not in str(error.value)
+    assert not respx_mock.calls
+
+
+def test_opencode_go_jev_drops_only_the_malformed_image(respx_mock: respx.MockRouter) -> None:
+    route: Final = respx_mock.post(_GO_SYSTEMONE_URL).respond(
+        json={"answers": {"is_defect": {"type": "noul", "noul": 0.95}}}
+    )
+    litellm.systemone(
+        model="opencode_go/jev-1.14",
+        api_key="go-key",
+        state=_SCREEN_TEXT,
+        questions=_SYSTEMONE_PREDICATE,
+        images=[{"content_type": "image/png", "base64": "invalid data!"}, _PNG_DATA_URL],
+        drop_params=True,
+    )
+
+    body: Final = json.loads(route.calls.last.request.content)
+    text, ref = body["state"]
+    assert text == _SCREEN_TEXT
+    assert body["assets"] == {ref: {"type": "image", "format": "png", "data_base64": "AA=="}}
 
 
 def test_opencode_go_decisions_requires_its_own_key(
@@ -6970,9 +7074,7 @@ async def test_opencode_go_decisions_bill_reported_list_cost_or_fall_back_to_cos
 ) -> None:
     monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
     monkeypatch.setenv("OPENCODE_API_KEY", "go-key")
-    respx_mock.post(_OPENCODE_GO_DECISIONS_URL).respond(
-        json=_opencode_go_response("jev-1.14", usage_extra=usage_extra)
-    )
+    respx_mock.post(_OPENCODE_GO_DECISIONS_URL).respond(json=_opencode_go_response("jev-1.14", usage_extra=usage_extra))
 
     response: Final = await litellm.adecisions(
         model="opencode_go/jev-1.14",
@@ -7053,10 +7155,79 @@ async def test_opencode_go_gpt_6_luna_decision_fallback_pricing_honors_cache_ttl
     assert litellm.completion_cost(completion_response=response) == pytest.approx(expected_cost)
 
 
+@pytest.mark.parametrize(
+    ("uncached", "reported_cost", "has_ttl_counts"),
+    ((152, None, False), (280000, None, False), (152, 0.125, False), (152, None, True), (280000, None, True)),
+)
+def test_opencode_go_systemone_prices_native_cache_buckets_without_changing_response_usage(
+    uncached: int,
+    reported_cost: float | None,
+    has_ttl_counts: bool,
+    respx_mock: respx.MockRouter,
+) -> None:
+    model: Final = "opencode_go/gpt-6-luna-decision"
+    cached, standard_writes, extended_writes = 900, 40, 60
+    total: Final = uncached + cached + standard_writes + extended_writes
+    tokens: Final = {
+        "input": uncached,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": cached,
+        "cache_write_5m": standard_writes,
+        "cache_write_1h": extended_writes,
+    }
+    cache_usage: Final = (
+        {
+            "input_tokens_details": {
+                "cached_tokens": cached,
+                "cache_write_tokens": standard_writes + extended_writes,
+                "cache_write_tokens_details": {"ttl_30m_tokens": standard_writes, "ttl_12h_tokens": extended_writes},
+            }
+        }
+        if has_ttl_counts
+        else {}
+    )
+    usage: Final = {
+        "input_tokens": total,
+        "output_tokens": 0,
+        "cost": 0,
+        "opencode": {
+            "tokens": {**tokens, "cache_write_5m": standard_writes + extended_writes, "cache_write_1h": 0}
+            if has_ttl_counts
+            else tokens,
+            **({"list_cost": reported_cost} if reported_cost is not None else {}),
+        },
+        **cache_usage,
+    }
+    respx_mock.post(_GO_SYSTEMONE_URL).respond(json={"answers": {}, "usage": usage})
+
+    response: Final = litellm.systemone(model=model, api_key="go-key", state="Review", questions=_SYSTEMONE_PREDICATE)
+
+    row: Final = litellm.model_cost[model]
+    suffix: Final = "_above_272k_tokens" if total > 272000 else ""
+    expected: Final = (
+        uncached * row["input_cost_per_token" + suffix]
+        + cached * row["cache_read_input_token_cost" + suffix]
+        + standard_writes * row["cache_creation_input_token_cost" + suffix]
+        + extended_writes
+        * row[
+            ("cache_creation_input_token_cost_above_12hr" if has_ttl_counts else "cache_creation_input_token_cost")
+            + suffix
+        ]
+    )
+    assert response.model_dump(mode="json")["usage"] == usage
+    assert response_cost_calculator(response, model, "opencode_go", "systemone", {}) == pytest.approx(
+        reported_cost if reported_cost is not None else expected
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ("jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"))
-async def test_opencode_go_decisions_inline_remote_images(
+@pytest.mark.parametrize(
+    ("model", "needs_inline_image"), (("jev-1.14", True), ("gemini-decision-1", False), ("gpt-6-luna-decision", False))
+)
+async def test_opencode_go_decisions_fetch_remote_images_only_when_the_upstream_requires_bytes(
     model: str,
+    needs_inline_image: bool,
     monkeypatch: pytest.MonkeyPatch,
     respx_mock: respx.MockRouter,
     async_only_image_fetch: AsyncOnlyImageFetch,
@@ -7073,9 +7244,9 @@ async def test_opencode_go_decisions_inline_remote_images(
         questions=_PREDICATE_QUESTIONS,
     )
 
-    assert async_only_image_fetch.fetched == [_REMOTE_IMAGE_URL]
+    assert async_only_image_fetch.fetched == ([_REMOTE_IMAGE_URL] if needs_inline_image else [])
     sent_image: Final = json.loads(route.calls.last.request.content)["input"][0]["content"][1]
-    assert sent_image["image_url"] == async_only_image_fetch.data_url
+    assert sent_image["image_url"] == (async_only_image_fetch.data_url if needs_inline_image else _REMOTE_IMAGE_URL)
 
 
 @pytest.mark.asyncio
@@ -7184,16 +7355,15 @@ async def test_opencode_go_non_caching_models_gate_developer_messages_and_prompt
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message", (None, "The image is unreadable."))
 async def test_opencode_go_decisions_preserve_refusal_answers(
-    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
+    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter, message: str | None
 ) -> None:
     monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
     monkeypatch.setenv("OPENCODE_API_KEY", "go-key")
+    refusal: Final = {"type": "refusal", "name": "is_defect", **({"message": message} if message else {})}
     respx_mock.post(_OPENCODE_GO_DECISIONS_URL).respond(
-        json=_opencode_go_response(
-            "gpt-6-luna-decision",
-            answers=[{"type": "refusal", "name": "is_defect"}],
-        )
+        json=_opencode_go_response("gpt-6-luna-decision", answers=[refusal])
     )
 
     response: Final = await litellm.adecisions(
@@ -7202,6 +7372,40 @@ async def test_opencode_go_decisions_preserve_refusal_answers(
         questions=_PREDICATE_QUESTIONS,
     )
 
-    assert [answer.model_dump(mode="json") for answer in response.answers] == [
-        {"type": "refusal", "name": "is_defect"}
-    ]
+    assert [answer.model_dump(mode="json") for answer in response.answers] == [refusal]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", (None, "The image is unreadable."))
+async def test_opencode_go_systemone_returns_explicit_refusals_by_question_name(
+    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter, message: str | None
+) -> None:
+    monkeypatch.delenv("OPENCODE_GO_API_BASE", raising=False)
+    refusal: Final = {"type": "refusal", **({"message": message} if message else {})}
+    respx_mock.post("https://opencode.ai/inference/go/systemone/v1/systemone").respond(
+        json={"model": "gpt-6-luna-decision", "answers": {"visible": refusal}}
+    )
+
+    response: Final = await litellm.asystemone(
+        model="opencode_go/gpt-6-luna-decision",
+        state="Inspect the image.",
+        questions={"visible": {"type": "noul", "instructions": "Is the text visible?"}},
+        api_key="go-key",
+    )
+
+    assert response.model_dump(mode="json")["answers"] == {"visible": refusal}
+
+
+@pytest.mark.asyncio
+async def test_typesafe_rejects_an_upstream_answer_with_the_opencode_refusal_tag(respx_mock: respx.MockRouter) -> None:
+    respx_mock.post("https://api.typesafe.ai/v1/systemone").respond(
+        json={"model": "jev-1.14", "answers": {"visible": {"type": "refusal"}}}
+    )
+
+    with pytest.raises(litellm.InternalServerError, match="unexpected response"):
+        await litellm.asystemone(
+            model="typesafe/jev-1.14",
+            state="Inspect the image.",
+            questions={"visible": {"type": "noul", "instructions": "Is the text visible?"}},
+            api_key="typesafe-key",
+        )

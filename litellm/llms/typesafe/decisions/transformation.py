@@ -31,7 +31,7 @@ def _image_reference(image_url: str) -> str:
     return f"image-{hashlib.sha256(image_url.encode()).hexdigest()[:32]}"
 
 
-def _image_asset(image_url: str) -> DecisionsAsset | None:
+def data_url_image_asset(image_url: str) -> DecisionsAsset | None:
     asset_format: Final = _ASSET_FORMATS.get(image_media_type(image_url) or "")
     if asset_format is None:
         return None
@@ -45,7 +45,7 @@ def _image_asset(image_url: str) -> DecisionsAsset | None:
 def _part_text(part: OpenAIDecisionInputText | OpenAIDecisionInputImage) -> str:
     if isinstance(part, OpenAIDecisionInputText):
         return part.text
-    return part.image_url if _image_asset(part.image_url) is None else _image_reference(part.image_url)
+    return part.image_url if data_url_image_asset(part.image_url) is None else _image_reference(part.image_url)
 
 
 def _message_texts(message: OpenAIDecisionInputMessage) -> tuple[str, ...]:
@@ -60,7 +60,7 @@ def _message_assets(message: OpenAIDecisionInputMessage) -> Mapping[str, Decisio
     return {
         _image_reference(part.image_url): asset
         for part in message.content
-        if isinstance(part, OpenAIDecisionInputImage) and (asset := _image_asset(part.image_url)) is not None
+        if isinstance(part, OpenAIDecisionInputImage) and (asset := data_url_image_asset(part.image_url)) is not None
     }
 
 

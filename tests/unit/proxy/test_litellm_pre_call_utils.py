@@ -9621,9 +9621,10 @@ def test_client_typesafe_danger_zone_headers_reach_typesafe():
     assert _headers_forwarded_to(client_headers, "typesafe") == TYPESAFE_DANGER_ZONE_HEADERS
 
 
-@pytest.mark.parametrize("custom_llm_provider", ["perplexity", "openai", "anthropic"])
+@pytest.mark.parametrize("custom_llm_provider", ["perplexity", "openai", "anthropic", "opencode_go"])
 def test_client_typesafe_danger_zone_headers_stay_off_other_providers(custom_llm_provider: str):
-    assert _headers_forwarded_to(TYPESAFE_DANGER_ZONE_HEADERS, custom_llm_provider) == {}
+    client_headers: Final = {**TYPESAFE_DANGER_ZONE_HEADERS, "x-opencode-session": "caller-session"}
+    assert _headers_forwarded_to(client_headers, custom_llm_provider) == {}
 
 
 def _unsigned_jwt_segment(payload: Mapping[str, str | Mapping[str, str]]) -> str:

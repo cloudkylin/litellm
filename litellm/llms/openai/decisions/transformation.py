@@ -58,6 +58,7 @@ from litellm.types.decisions import (
     OpenAIScoreAnswer,
     OpenAIScoreProbability,
     OpenAIScoreQuestion,
+    RefusalAnswer,
     UnsupportedDecisionsRequest,
     systemone_choice_key,
 )
@@ -235,7 +236,9 @@ def _level_label(question: DecisionsIRScoreQuestion, probability: OpenAIScorePro
     return probability.label
 
 
-def _ir_answer(question: DecisionsIRQuestion, answer: OpenAIDecisionAnswer | None) -> DecisionsIRAnswer:
+def _ir_answer(
+    question: DecisionsIRQuestion, answer: OpenAIDecisionAnswer | None, preserve_native: bool
+) -> DecisionsIRAnswer:
     match question, answer:
         case DecisionsIRPredicateQuestion(), OpenAIPredicateAnswer():
             return DecisionsIRPredicateAnswer(probability=answer.probability)
@@ -261,6 +264,8 @@ def _ir_answer(question: DecisionsIRQuestion, answer: OpenAIDecisionAnswer | Non
             )
         case DecisionsIRBoxQuestion(), OpenAIBoxAnswer():
             return DecisionsIRBoxAnswer(box=answer.box, confidence=answer.confidence)
+        case _, OpenAIRefusalAnswer() if preserve_native:
+            return DecisionsIRRefusal(explicit=RefusalAnswer(message=answer.message))
         case _:
             return DecisionsIRRefusal()
 
@@ -291,14 +296,17 @@ def _answers_in_question_order(
     return tuple(by_name.get(name) for name in question_names)
 
 
-def openai_response_to_ir(response: OpenAIDecisionResponse, request: DecisionsIRRequest) -> DecisionsIRResponse:
+def openai_response_to_ir(
+    response: OpenAIDecisionResponse, request: DecisionsIRRequest, *, preserve_native: bool = False
+) -> DecisionsIRResponse:
     answers: Final = _answers_in_question_order(request.questions, response.answers)
     if isinstance(answers, DecisionsResponseValidationError):
         raise answers
     return DecisionsIRResponse(
         model=response.model,
         answers=tuple(
-            _ir_answer(question, answer) for question, answer in zip(request.questions, answers, strict=True)
+            _ir_answer(question, answer, preserve_native)
+            for question, answer in zip(request.questions, answers, strict=True)
         ),
         usage=DecisionsIRUsage(
             input_tokens=response.usage.input_tokens,
@@ -307,6 +315,7 @@ def openai_response_to_ir(response: OpenAIDecisionResponse, request: DecisionsIR
             cache_write_tokens=response.usage.input_tokens_details.cache_write_tokens,
             cache_write_tokens_details=response.usage.input_tokens_details.cache_write_tokens_details,
             reasoning_tokens=response.usage.output_tokens_details.reasoning_tokens,
+            native_openai=response.usage if preserve_native else None,
         ),
     )
 
@@ -349,6 +358,8 @@ def _openai_answer(question: DecisionsIRQuestion, answer: DecisionsIRAnswer) -> 
             return _openai_score_answer(question, answer)
         case DecisionsIRBoxQuestion(), DecisionsIRBoxAnswer():
             return OpenAIBoxAnswer(name=question.name, box=answer.box, confidence=answer.confidence)
+        case _, DecisionsIRRefusal(explicit=RefusalAnswer() as refusal):
+            return OpenAIRefusalAnswer(name=question.name, message=refusal.message)
         case _:
             return OpenAIRefusalAnswer(name=question.name)
 
@@ -366,7 +377,8 @@ def ir_to_openai_response(
             _openai_answer(question, answer)
             for question, answer in zip(request.questions, response.answers, strict=True)
         ),
-        usage=OpenAIDecisionUsage(
+        usage=usage.native_openai
+        or OpenAIDecisionUsage(
             input_tokens=usage.input_tokens,
             input_tokens_details=OpenAIDecisionInputTokensDetails(
                 cached_tokens=usage.cached_tokens,
