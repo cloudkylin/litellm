@@ -3,6 +3,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import chain
 from types import MappingProxyType
 from typing import Annotated, Final, Literal, TypeAlias
 
@@ -13,7 +14,7 @@ from typing_extensions import assert_never
 
 import litellm
 from litellm.cost_calculator import cost_map_key_prices_anything
-from litellm.litellm_core_utils.core_helpers import RESPONSE_COST_HEADER, normalize_drop_params
+from litellm.litellm_core_utils.core_helpers import RESPONSE_COST_HEADER, as_str_mapping, normalize_drop_params
 from litellm.litellm_core_utils.decisions_pricing import QUERY_PRICED_DECISIONS_PROVIDERS
 from litellm.litellm_core_utils.get_provider_specific_headers import ProviderSpecificHeaderUtils
 from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
@@ -22,6 +23,7 @@ from litellm.litellm_core_utils.prompt_templates.image_handling import (
     async_convert_urls_to_base64,
     convert_url_to_base64,
 )
+from litellm.litellm_core_utils.provider_affinity import add_provider_affinity_header
 from litellm.llms.base_llm.chat.transformation import BaseLLMException
 from litellm.llms.base_llm.decisions.transformation import (
     BaseDecisionsConfig,
@@ -722,7 +724,18 @@ def decisions_outbound_headers(
         ),
         custom_llm_provider=custom_llm_provider,
     )
-    return MappingProxyType({**_request_extra_headers(extra_headers, _drops_params(kwargs)), **forwarded})
+    explicit: Final = _request_extra_headers(extra_headers, _drops_params(kwargs))
+    if custom_llm_provider != "opencode_go":
+        return MappingProxyType({**explicit, **forwarded})
+    secret_fields: Final = as_str_mapping(kwargs.get("secret_fields")) or {}
+    raw_headers: Final = _header_entries(secret_fields.get("raw_headers"))
+    client_headers: Final = (
+        (name, value)
+        for name, value in raw_headers.items()
+        if isinstance(name, str) and name.lower() in ("typesafe-danger-zone-images", "x-opencode-session")
+    )
+    headers: Final = {name.lower(): value for name, value in chain(client_headers, forwarded.items(), explicit.items())}
+    return _strict_extra_headers(add_provider_affinity_header(headers, kwargs, "x-opencode-session"))
 
 
 _LOGGED_FIELDS_ADAPTER: Final[TypeAdapter[Mapping[str, object]]] = TypeAdapter(Mapping[str, object])

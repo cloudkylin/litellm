@@ -35289,7 +35289,7 @@ export interface components {
         DecisionsResponse: {
             /** Answers */
             answers: {
-                [key: string]: components["schemas"]["NoulAnswer"] | components["schemas"]["ChoiceAnswer"] | components["schemas"]["ScoreAnswer"] | components["schemas"]["BoxAnswer"];
+                [key: string]: components["schemas"]["NoulAnswer"] | components["schemas"]["ChoiceAnswer"] | components["schemas"]["ScoreAnswer"] | components["schemas"]["BoxAnswer"] | components["schemas"]["RefusalAnswer"];
             };
             /** Model */
             model?: string | null;
@@ -44333,6 +44333,8 @@ export interface components {
             output_tokens_details: components["schemas"]["OpenAIDecisionOutputTokensDetails"];
             /** Total Tokens */
             total_tokens: number;
+        } & {
+            [key: string]: unknown;
         };
         /** OpenAIPredicateAnswer */
         OpenAIPredicateAnswer: {
@@ -44348,6 +44350,8 @@ export interface components {
         };
         /** OpenAIRefusalAnswer */
         OpenAIRefusalAnswer: {
+            /** Message */
+            message?: string | null;
             /** Name */
             name: string | null;
             /**
@@ -46998,6 +47002,16 @@ export interface components {
             usd_per_unit: {
                 [key: string]: number;
             };
+        };
+        /** RefusalAnswer */
+        RefusalAnswer: {
+            /** Message */
+            message?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "refusal";
         };
         /** RegenerateKeyRequest */
         RegenerateKeyRequest: {
@@ -83535,7 +83549,7 @@ export interface operations {
                 "application/json": {
                     /**
                      * Assets
-                     * @description TypeSafe only. Images keyed by a reference string. Write the reference in state, instructions or criteria where the image belongs
+                     * @description Images keyed by reference for Jev on TypeSafe or OpenCode Go. Write the reference in state, instructions or criteria where the image belongs
                      */
                     assets?: {
                         [key: string]: {
@@ -92992,7 +93006,7 @@ export interface operations {
                 "application/json": {
                     /**
                      * Assets
-                     * @description TypeSafe only. Images keyed by a reference string. Write the reference in state, instructions or criteria where the image belongs
+                     * @description Images keyed by reference for Jev on TypeSafe or OpenCode Go. Write the reference in state, instructions or criteria where the image belongs
                      */
                     assets?: {
                         [key: string]: {

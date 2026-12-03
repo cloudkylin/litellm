@@ -11107,6 +11107,7 @@
                     "box": "#/components/schemas/BoxAnswer",
                     "choice": "#/components/schemas/ChoiceAnswer",
                     "noul": "#/components/schemas/NoulAnswer",
+                    "refusal": "#/components/schemas/RefusalAnswer",
                     "score": "#/components/schemas/ScoreAnswer"
                   },
                   "propertyName": "type"
@@ -11123,6 +11124,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/BoxAnswer"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RefusalAnswer"
                   }
                 ]
               },
@@ -11668,6 +11672,7 @@
           "type": "object"
         },
         "OpenAIDecisionUsage": {
+          "additionalProperties": true,
           "properties": {
             "input_tokens": {
               "title": "Input Tokens",
@@ -11736,6 +11741,17 @@
         },
         "OpenAIRefusalAnswer": {
           "properties": {
+            "message": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Message"
+            },
             "name": {
               "anyOf": [
                 {
@@ -11831,6 +11847,29 @@
             "probability"
           ],
           "title": "OpenAIScoreProbability",
+          "type": "object"
+        },
+        "RefusalAnswer": {
+          "properties": {
+            "message": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Message"
+            },
+            "type": {
+              "const": "refusal",
+              "default": "refusal",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "title": "RefusalAnswer",
           "type": "object"
         },
         "ScoreAnswer": {
@@ -13032,7 +13071,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "TypeSafe only. Images keyed by a reference string. Write the reference in state, instructions or criteria where the image belongs",
+                      "description": "Images keyed by reference for Jev on TypeSafe or OpenCode Go. Write the reference in state, instructions or criteria where the image belongs",
                       "title": "Assets"
                     },
                     "audio": {
@@ -14588,7 +14627,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "TypeSafe only. Images keyed by a reference string. Write the reference in state, instructions or criteria where the image belongs",
+                      "description": "Images keyed by reference for Jev on TypeSafe or OpenCode Go. Write the reference in state, instructions or criteria where the image belongs",
                       "title": "Assets"
                     },
                     "audio": {

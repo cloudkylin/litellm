@@ -1893,6 +1893,9 @@ if TYPE_CHECKING:
     from .llms.eu_jev.decisions.transformation import (
         EuJevDecisionsConfig as EuJevDecisionsConfig,
     )
+    from .llms.opencode.decisions.transformation import (
+        OpenCodeGoDecisionsConfig as OpenCodeGoDecisionsConfig,
+    )
     from .llms.openai.decisions.transformation import (
         OpenAIDecisionsConfig as OpenAIDecisionsConfig,
     )

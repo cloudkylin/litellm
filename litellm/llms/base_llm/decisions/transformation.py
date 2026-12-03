@@ -57,6 +57,7 @@ from litellm.types.decisions import (
     OpenAIDecisionInputJSON,
     OpenAIDecisionInputMessage,
     OpenAIDecisionInputText,
+    RefusalAnswer,
     ScoreAnswer,
     ScoreQuestion,
     UnsupportedDecisionsRequest,
@@ -480,6 +481,8 @@ def _ir_answer(question: DecisionsIRQuestion, answer: DecisionAnswer | None) -> 
             return DecisionsIRBoxAnswer(
                 box=answer.box, confidence=answer.confidence, extra=MappingProxyType(answer.model_extra or {})
             )
+        case _, RefusalAnswer():
+            return DecisionsIRRefusal(explicit=answer)
         case _:
             return DecisionsIRRefusal()
 
@@ -548,10 +551,15 @@ def _lacks_confidence(answer: DecisionsIRAnswer) -> bool:
     return isinstance(answer, (DecisionsIRChoiceAnswer, DecisionsIRScoreAnswer)) and answer.confidence is None
 
 
-def parse_systemone_response(payload: object, request: DecisionsIRRequest) -> DecisionsIRResponse:
-    return systemone_response_to_ir(
-        _SYSTEMONE_RESPONSE_ADAPTER.validate_python(_normalize_systemone_response(payload)), request
-    )
+def parse_systemone_response(
+    payload: object, request: DecisionsIRRequest, *, accepts_explicit_refusals: bool = False
+) -> DecisionsIRResponse:
+    response: Final = _SYSTEMONE_RESPONSE_ADAPTER.validate_python(_normalize_systemone_response(payload))
+    if not accepts_explicit_refusals and any(isinstance(answer, RefusalAnswer) for answer in response.answers.values()):
+        raise DecisionsResponseValidationError(
+            status_code=500, message="Decisions provider returned an unexpected response: refusal answer"
+        )
+    return systemone_response_to_ir(response, request)
 
 
 def _systemone_answer(answer: DecisionsIRAnswer) -> DecisionAnswer | None:
@@ -586,7 +594,7 @@ def _systemone_answer(answer: DecisionsIRAnswer) -> DecisionAnswer | None:
                 {**answer.extra, "type": "box", "box": answer.box, "confidence": answer.confidence}
             )
         case DecisionsIRRefusal():
-            return None
+            return answer.explicit
         case _:
             assert_never(answer)
 
@@ -655,6 +663,7 @@ class BaseDecisionsConfig(ABC):
     api_key_env: tuple[str, ...] = ()
     api_base_env: tuple[str, ...] = ()
     api_key_required: bool = True
+    accepts_explicit_refusals: bool = False
     supports_safety_identifier: bool = False
     supports_prompt_cache: bool = False
     supports_developer_and_system_messages: bool = False
@@ -814,7 +823,9 @@ class BaseDecisionsConfig(ABC):
         return payload
 
     def parse_response(self, payload: object, request: DecisionsIRRequest) -> DecisionsIRResponse:
-        return parse_systemone_response(self.unwrap_response(payload), request)
+        return parse_systemone_response(
+            self.unwrap_response(payload), request, accepts_explicit_refusals=self.accepts_explicit_refusals
+        )
 
     def transform_decisions_response(
         self,

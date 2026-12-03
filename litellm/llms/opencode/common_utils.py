@@ -1,6 +1,7 @@
 import re
 from collections.abc import Mapping
-from typing import Final
+from typing import Final, Literal
+from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter
 
@@ -48,6 +49,19 @@ def go_api_base(api_base: str | None, model: str = "") -> str:
 
 def go_api_key(api_key: str | None) -> str | None:
     return api_key or get_secret_str("OPENCODE_GO_API_KEY") or get_secret_str("OPENCODE_API_KEY")
+
+
+def go_decisions_url(api_base: str, endpoint: Literal["systemone", "decisions"]) -> str:
+    parts: Final = urlsplit(api_base)
+    prefix: Final = re.sub(r"/v1(?:/(?:decisions|systemone))?$", "", parts.path.rstrip("/"))
+    if parts.hostname == "opencode.ai" and prefix in (
+        "/inference/go",
+        "/inference/go/openai",
+        "/inference/go/systemone",
+    ):
+        family: Final = "openai" if endpoint == "decisions" else "systemone"
+        return parts._replace(path=f"/inference/go/{family}/v1/{endpoint}").geturl()
+    return parts._replace(path=f"{prefix}/v1/{endpoint}").geturl()
 
 
 def go_headers(

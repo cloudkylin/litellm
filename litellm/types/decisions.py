@@ -171,7 +171,7 @@ class DecisionsRequestBody(DecisionsMediaBody):
         DecisionsAssets | None,
         Field(
             description=(
-                "TypeSafe only. Images keyed by a reference string. Write the reference in state, instructions "
+                "Images keyed by reference for Jev on TypeSafe or OpenCode Go. Write the reference in state, instructions "
                 "or criteria where the image belongs"
             )
         ),
@@ -243,8 +243,19 @@ class BoxAnswer(LiteLLMPydanticObjectBase):
     model_config = ConfigDict(extra="allow", frozen=True)
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+class RefusalAnswer(LiteLLMPydanticObjectBase):
+    type: Literal["refusal"] = "refusal"
+    message: str | None = Field(default=None, exclude_if=_is_none)
+
+    model_config = ConfigDict(frozen=True)
+
+
 DecisionAnswer: TypeAlias = Annotated[
-    NoulAnswer | ChoiceAnswer | ScoreAnswer | BoxAnswer,
+    NoulAnswer | ChoiceAnswer | ScoreAnswer | BoxAnswer | RefusalAnswer,
     Field(discriminator="type"),
 ]
 
@@ -498,11 +509,8 @@ class OpenAIScoreAnswer(LiteLLMPydanticObjectBase):
     model_config = ConfigDict(frozen=True)
 
 
-class OpenAIRefusalAnswer(LiteLLMPydanticObjectBase):
-    type: Literal["refusal"] = "refusal"
+class OpenAIRefusalAnswer(RefusalAnswer):
     name: str | None
-
-    model_config = ConfigDict(frozen=True)
 
 
 class OpenAIBoxAnswer(LiteLLMPydanticObjectBase):
@@ -518,10 +526,6 @@ OpenAIDecisionAnswer: TypeAlias = Annotated[
     OpenAIPredicateAnswer | OpenAIChoiceAnswer | OpenAIScoreAnswer | OpenAIBoxAnswer | OpenAIRefusalAnswer,
     Field(discriminator="type"),
 ]
-
-
-def _is_none(value: object) -> bool:
-    return value is None
 
 
 class OpenAIDecisionCacheWriteTokensDetails(LiteLLMPydanticObjectBase):
@@ -552,7 +556,7 @@ class OpenAIDecisionUsage(LiteLLMPydanticObjectBase):
     output_tokens_details: OpenAIDecisionOutputTokensDetails = OpenAIDecisionOutputTokensDetails()
     total_tokens: int
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(extra="allow", frozen=True)
 
 
 class OpenAIDecisionResponse(_HiddenParamsResponse):
@@ -683,7 +687,7 @@ class DecisionsIRBoxAnswer:
 
 @dataclass(frozen=True, slots=True)
 class DecisionsIRRefusal:
-    pass
+    explicit: RefusalAnswer | None = None
 
 
 DecisionsIRAnswer: TypeAlias = (
@@ -703,6 +707,7 @@ class DecisionsIRUsage:
     cache_write_tokens: int = 0
     cache_write_tokens_details: OpenAIDecisionCacheWriteTokensDetails | None = None
     reasoning_tokens: int = 0
+    native_openai: OpenAIDecisionUsage | None = None
     extra: Mapping[str, object] = field(default_factory=lambda: _NO_EXTRA)
 
 
